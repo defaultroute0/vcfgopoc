@@ -1,6 +1,6 @@
 # VCF 9.1 PoC — VKS on NSX VPC (Distributed Transit Gateway + VNA)
 
-**Purpose:** Part 1 lists what your teams need to have ready. Part 2 is the manual build, done in the vCenter and NSX Manager interfaces with no scripts. Together they cover adding **NSX VPC networking with a Distributed Transit Gateway (DTGW) and Virtual Network Appliance (VNA)** to an existing VCF 9.1 environment, then enabling the Supervisor and running **vSphere Kubernetes Service (VKS)** on it.
+**Purpose:** Part 1 lists what your teams need to have ready. Part 2 is the manual build, done in the vSphere Client (vCenter) with no scripts. Together they cover adding **NSX VPC networking with a Distributed Transit Gateway (DTGW) and Virtual Network Appliance (VNA)** to an existing VCF 9.1 environment, then enabling the Supervisor and running **vSphere Kubernetes Service (VKS)** on it.
 
 **Starting point:** VCF 9.1 is already installed (see [VCF 9.1 PoC Prerequisites](vcf-9.1-poc-prerequisites.md) for the base install) — vCenter, NSX Manager, ESXi hosts with vSAN. **VCF Automation (VCFA) is not required to build the VPC networking or the Supervisor.** Neither is a Harbor registry; see section 6.
 
@@ -24,12 +24,12 @@ Your network ── External VLAN (one routed subnet) ── Distributed Transit
                                      Supervisor ── VKS Kubernetes clusters
 ```
 
-1. Deploy a 2-node VNA cluster.
-2. Create the External Connection (your VLAN), IP blocks and the Distributed Transit Gateway.
-3. Create a VPC.
-4. Enable the Supervisor on the VPC and deploy a test VKS cluster.
+1. In vCenter, run **Setup Network Connectivity**: external VLAN, IP blocks, Distributed Transit Gateway and a 2-node VNA cluster.
+2. Check the VPC connectivity profile and test with a VPC and a VM.
+3. Enable the Supervisor on the VPC.
+4. Create a namespace and a test VKS cluster.
 
-The detailed steps are in [Part 2](#part-2--poc-build-manual).
+The detailed steps are in [Part 2](#part-2--poc-build-manual), all done in the vSphere Client.
 
 ---
 
@@ -235,76 +235,115 @@ Platform
 
 # Part 2 — PoC build (manual)
 
-Done by our engineer with your administrators, in the vCenter and NSX Manager interfaces. Example names use the `acme-poc` prefix and the example values from Part 1; substitute the values you sent.
+Done by our engineer with your administrators, in the **vSphere Client**. Example names use the `acme-poc` prefix and the example values from Part 1; substitute the values you sent.
 
-**Allow:** about half a day for steps 1–5 and a further half day for steps 6–8, plus content download time.
+**Allow:** about half a day for steps 1–4 and a further half day for steps 5–7, plus content download time.
 
 ### Step 1 — Confirm the starting point
 
 - VCF is at **9.1.2** (VCF Operations → Fleet Management → Lifecycle).
-- NSX Manager → System → Fabric → Hosts: every host in the cluster shows **Success**, with host TEPs configured (if VPC overlay is used).
-- vSAN health is green and the storage policy for the Supervisor exists.
+- vCenter → the vSphere cluster → **Configure → Networking**: the hosts are prepared for NSX, with host TEPs configured if VPC overlay is used.
+- vSAN health is green, and the storage policy for the Supervisor exists.
+- The external VLAN is trunked to every host in the cluster.
 
-### Step 2 — Deploy the VNA cluster
+All steps are done in the **vSphere Client (vCenter)**; NSX Manager is not needed. Broadcom documents the same objects in NSX Manager (System → Fabric → VNA Clusters; Networking → VPC Connectivity → Transit Gateways); use that only as a fallback. Labels below are quoted from Broadcom's 9.1 vCenter docs; they can differ slightly between builds.
 
-*Reference: [VNA](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/2b-vna/)*
+### Step 2 — Set up network connectivity (DTGW + VNA) in vCenter
 
-NSX Manager → System → Fabric → **VNA Cluster** → Add (or vCenter → Configure → Networking → VNA Clusters).
+*Reference: Broadcom [Configure the Distributed Transit Gateway](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/vsphere-supervisor-installation-and-configuration/supervisor-networking-with-virtual-private-clouds/nsx-vpc-workflow-for-supervisor/configure-the-distributed-transit-gateway.html) · Encyclopedia [VNA](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/2b-vna/) · [External Connection](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/3a-external_connection/) · [IP Blocks](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/3c-ip_block/) · [Transit Gateway](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/3b-transit_gateway/)*
 
-| Field | Value |
-|---|---|
-| Cluster name | `acme-poc-vna01` |
-| Form factor | Medium for the PoC (see section 7) |
-| Node 1 | FQDN `vna-01.example.com`, the vSphere cluster, the vSAN datastore, VM management port group, **static IP** |
-| Node 2 | **Clone** node 1 and change only the FQDN and IP (`vna-02.example.com`) |
+One wizard creates the external connection, the IP blocks, the Distributed Transit Gateway and the VNA cluster.
 
-**Check:** both nodes show **Success**, and both VMs are powered on in vCenter. With 2 nodes, high availability is active/standby.
+1. vSphere Client → select the **vCenter** object → **Networks** tab → **Transit Gateways** → **Setup Network Connectivity**.
+2. **Gateway Type:** **Distributed Connection** → Next. Confirm the networking prerequisites checklist → **Continue**.
+3. **External network connectivity:**
 
-### Step 3 — External connection and IP blocks
+   | Field | Value |
+   |---|---|
+   | VLAN ID | the external VLAN, e.g. `200` |
+   | Gateway CIDR IPv4 Address | your router's IP on that VLAN, e.g. `192.168.200.1/24` |
 
-*Reference: [External Connection](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/3a-external_connection/) · [IP Blocks](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/3c-ip_block/)*
+4. **IP blocks** (Name, Visibility, CIDRs/Ranges, Excluded IP Ranges):
 
-1. NSX Manager → Networking → VPC Connectivity → **External Connections** → Add:
-   - Type: **Distributed VLAN Connection**
-   - VLAN ID: the external VLAN (for example `200`)
-   - Gateway: your router's IP on that VLAN (for example `192.168.200.1/24`)
-2. NSX Manager → Networking → IP Address Pools → **IP Address Blocks** → Add:
-   - `acme-poc-ipblock-external`: the range reserved for NSX (section 1.1), **Visibility = External**. Exclude the router's address and any other devices on the VLAN.
-   - `acme-poc-ipblock-tgw`: the private transit gateway block, **must be /16**, **Visibility = Private**.
+   | Block | Visibility | CIDRs/Ranges | Excluded IP Ranges |
+   |---|---|---|---|
+   | External IP Block, e.g. `acme-poc-ipblock-external` | **External** | the external subnet, e.g. `192.168.200.0/24` | the router and anything else on the VLAN outside the NSX range, e.g. `192.168.200.1-192.168.200.9` |
+   | Private - Transit Gateway IP Block, e.g. `acme-poc-ipblock-tgw` | **Private** | the private /16, e.g. `172.31.0.0/16` | — |
 
-**Check:** both blocks show **Success**.
+5. **VPC services — the VNA cluster:**
+   - Enter a cluster name, e.g. `acme-poc-vna01`, and select a form factor: **Medium** for the PoC (section 7).
+   - **ADD** node 1:
 
-### Step 4 — Distributed Transit Gateway
+     | Field | Value |
+     |---|---|
+     | Node name | `vna-01.example.com` |
+     | Cluster | the vSphere cluster (resource pool and datastore optional; use the vSAN datastore) |
+     | IP Address Type | IPv4 Only |
+     | IP Assignment | **Static**: IP, prefix and gateway on the management network |
+     | Port Group | VM management port group |
 
-*Reference: [Transit Gateway](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/3b-transit_gateway/)*
+   - **APPLY**, then add node 2 the same way (`vna-02.example.com`, its own IP).
+6. **NEXT** → review → **DEPLOY**.
 
-NSX Manager → Networking → VPC Connectivity → **Transit Gateways** → Add:
+**Check:**
+- In vCenter, both VNA VMs are powered on.
+- vCenter object → **Configure → Networking → VNA Clusters**: both nodes are healthy. With 2 nodes, high availability is active/standby.
+- **Networks → Transit Gateways**: the new transit gateway shows **Distributed** and is successful.
 
-| Field | Value |
-|---|---|
-| Name | `acme-poc-dtgw` |
-| Connection type | **Distributed VLAN Connection** |
-| External connection | from step 3 |
-| External IP block | `acme-poc-ipblock-external` |
-| Private transit gateway IP block | `acme-poc-ipblock-tgw` (required for VKS) |
-| VNA cluster | `acme-poc-vna01` |
-| Default outbound NAT | **Enabled** |
+> **Alternative order (William Lam's "optimized workflow").** Deploy the VNA cluster on its own first (vCenter object → **Configure → Networking → VNA Clusters → Add Cluster**). Then attach it in the connectivity profile (step 3). Use this if the transit gateway already exists, for example when the external VLAN and Day 0 IP block were entered when VCF was deployed.
 
-**Check:** the transit gateway shows **Success**, and a VPC connectivity profile has been created automatically. Open the profile and confirm **N-S services** is enabled (needed for the load balancer) and **Default Outbound NAT** is enabled. The Supervisor wizard fails with *"Auto SNAT must be enabled for VPC Connectivity Profile"* if NAT is off.
+### Step 3 — Check the VPC connectivity profile
 
-### Step 5 — VPC and a test VM
+*Reference: Broadcom [Configure Connectivity Profiles](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/building-your-private-cloud-infrastructure/managing-virtual-private-clouds-in-vcenter/configure-connectivity-profile.html)*
 
-*Reference: [VPC Gateway](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1a-vpc_gateway/) · [VPC Subnet](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1b-vpc_subnet/) · [NAT](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1c-vpc_nat/) · [DHCP](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1d-vpc_DHCP/)*
+The Supervisor uses the default connectivity profile, and it must point at the VNA.
 
-1. NSX Manager → Networking → **VPCs** → Add VPC `acme-poc-vpc01` in the `default` project, using the connectivity profile from step 4. DHCP: enabled (served by the VNA).
-2. Add a **private** subnet, for example a `/24`.
-3. Deploy a small test VM on that subnet in vCenter.
+1. vSphere Client → **Networks** → the **Virtual Private Clouds** folder in the datacenter → **Configure → Settings → Connectivity Profiles** → edit the default profile.
+2. Confirm or set:
 
-**Check:** the VPC and subnet show **Realized**, and a `100.64.x.x` service subnet appears automatically (leave it alone). The test VM gets a DHCP address and can browse out through NAT. In NSX Manager, **Traceflow** shows the path if not.
+   | Field | Value |
+   |---|---|
+   | Transit Gateway | the distributed transit gateway from step 2 |
+   | External IP Blocks | `acme-poc-ipblock-external` |
+   | Private-Transit Gateway IP Blocks | `acme-poc-ipblock-tgw` |
+   | Edge Cluster (under *VPC Service Gateway Configurations*) | the **VNA cluster** `acme-poc-vna01` |
+   | N-S Services | **On** (needed for the load balancer and NAT) |
+   | Default Outbound NAT | **On** (only available when N-S Services is on) |
+   | Auto SNAT IP Block | `acme-poc-ipblock-external` |
 
-> Do not continue until steps 2–5 are all green. A half-built VPC makes Supervisor enablement fail in confusing ways.
+3. Save.
 
-### Step 6 — Enable the Supervisor on the VPC
+If Default Outbound NAT is off, the Supervisor wizard later fails with *"Auto SNAT must be enabled for VPC Connectivity Profile"*.
+
+> **Tip — split the external block if you will add VCF Automation later.** William Lam reports that enabling the Supervisor reserves the **whole** external block, so VCF Automation can later fail with no free IPs. To prevent this, before step 5 go to **Virtual Private Clouds → Configure → Settings → IP Blocks**, click **⋮** on the external block, and split it (e.g. a /24 into four /26s).
+
+### Step 4 — VPC and a test VM
+
+*Reference: Broadcom [Create a VPC in vCenter](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/building-your-private-cloud-infrastructure/managing-virtual-private-clouds-in-vcenter/add-a-virtual-private-cloud-in-vcenter.html) · [Add a VPC Subnet in vCenter](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/building-your-private-cloud-infrastructure/managing-virtual-private-clouds-in-vcenter/add-a-vpc-subnet-in-vcenter.html) · Encyclopedia [VPC Gateway](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1a-vpc_gateway/) · [VPC Subnet](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1b-vpc_subnet/) · [NAT](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1c-vpc_nat/) · [DHCP](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1d-vpc_DHCP/)*
+
+This test VPC proves the network path before the Supervisor goes on it. Delete it afterwards if you like.
+
+1. **Networks** → **Virtual Private Clouds** folder → **Actions → New VPC**:
+   - Name: `acme-poc-test-vpc`
+   - Private- VPC IP CIDRs: e.g. `10.200.0.0/16` (can overlap other VPCs)
+   - Connectivity Profile: the default profile from step 3
+   - Save.
+2. Right-click the VPC → **Actions → New Subnet**:
+   - Name: `test-subnet`
+   - VLAN Extension: **No**
+   - Access Mode: **Private VPC**
+   - Auto allocate Subnet CIDR, Subnet Size `/24`
+   - Advanced: VPC Gateway Connectivity **on**, DHCP Config **DHCP Server**
+   - Next → Finish.
+3. Deploy a small test VM on `test-subnet`.
+
+**Check:**
+- The test VM gets a DHCP address and can reach your network and the internet through NAT.
+- If it can't, use **Traceflow** in NSX Manager, the one place NSX Manager is useful here.
+
+> Do not continue until steps 2–4 are all green. A half-built VPC setup makes Supervisor enablement fail in confusing ways.
+
+### Step 5 — Enable the Supervisor on the VPC
 
 *Reference: [Deploy Supervisor with DTGW + VNA](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2b2-deploy-DTGW_VNA/)*
 
@@ -326,14 +365,14 @@ vCenter → **Supervisor Management** → **Get Started** (the *Activate a Super
 | Subnet Mask, Gateway | of the management network |
 | DNS Server(s), DNS Search Domain(s), NTP Server(s) | your existing servers |
 
-**5. Workload Network:** where the Supervisor's own VPC and the namespaces' VPCs get their addresses. Most fields are **filled in automatically** from the NSX objects built in steps 3–4. You only choose or type the last four.
+**5. Workload Network:** where the Supervisor's own VPC and the namespaces' VPCs get their addresses. Most fields are **filled in automatically** from the objects built in steps 2–3. You only choose or type the last four.
 
 | Field | What it is | Value |
 |---|---|---|
 | NSX Project | The NSX project holding the transit gateway | `Default` (pre-filled) |
-| VPC Connectivity Profile | Links the Supervisor to the DTGW, the VNA and outbound NAT. Created automatically in step 4. | `Default VPC Connectivity Profile` (pre-filled) |
-| External IP Blocks | **Read-only.** Shows the external block from step 3, the source of load-balancer IPs (Supervisor API, VKS APIs, `LoadBalancer` services) and NAT addresses. | Check it shows your external range |
-| Private (Transit Gateway) IP Blocks | **Read-only.** Shows the private /16 from step 3. | Check it shows your /16 |
+| VPC Connectivity Profile | Links the Supervisor to the DTGW, the VNA and outbound NAT. Checked in step 3. | `Default VPC Connectivity Profile` (pre-filled) |
+| External IP Blocks | **Read-only.** Shows the external block from step 2, the source of load-balancer IPs (Supervisor API, VKS APIs, `LoadBalancer` services) and NAT addresses. | Check it shows your external range |
+| Private (Transit Gateway) IP Blocks | **Read-only.** Shows the private /16 from step 2. | Check it shows your /16 |
 | Private (VPC) CIDRs | **You type this.** Range for the namespaces' private subnets, including VKS cluster nodes. Up to 5 CIDRs. | The Private (VPC) CIDR from section 1.2, e.g. `172.30.0.0/16` |
 | Service CIDR | **You type this.** Internal Kubernetes services of the Supervisor. | From section 1.2, e.g. `172.29.0.0/16` |
 | DNS Server(s), NTP Server(s) | For workloads. These are the only fields not pre-filled. | Your existing servers |
@@ -353,7 +392,7 @@ Finish. Deployment takes about 30–60 minutes.
 
 If the control plane IP never becomes reachable, check that the VNA cluster shows **Success** and that the router has the external subnet on the VLAN.
 
-### Step 7 — VKS content and namespace
+### Step 6 — VKS content and namespace
 
 1. **Kubernetes releases:** confirm the Supervisor has a content library of VKS images (subscribed to Broadcom online, or the local library for air-gapped sites, see section 5). The library should show synced items.
 2. **VKS service:** Supervisor → Services: **vSphere Kubernetes Service** is listed and **Configured**.
@@ -363,13 +402,13 @@ If the control plane IP never becomes reachable, check that the VNA cluster show
    - **VM classes:** for example `best-effort-small` and `best-effort-medium`
    - **Content library:** the VKS release library
 
-**Check:** the namespace shows **Running**, and its network has been created in the VPC (visible in NSX Manager → Networking → VPCs).
+**Check:** the namespace shows **Running**, and its network has been created in the VPC (visible in vCenter → Networks → Virtual Private Clouds).
 
-### Step 8 — Create a test VKS cluster
+### Step 7 — Create a test VKS cluster
 
 *Reference: [Deploy a Kubernetes cluster from the vCenter UI](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2e1-deployment-k8s/) · [from the CLI](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2e2-deployment-k8s/)*
 
-From the jump host, log in to the Supervisor with `kubectl` (vSphere plugin or `vcf` CLI, from the Supervisor's control plane IP page). Apply a cluster YAML that defines 1 control-plane node and 2 workers, using the default class and the latest Kubernetes release offered. With VCF Automation, the cluster can be created from its interface instead.
+From the jump host, log in to the Supervisor with `kubectl` (vSphere plugin or `vcf` CLI, from the Supervisor's control plane IP page, see step 5). Apply a cluster YAML that defines 1 control-plane node and 2 workers, using the default class and the latest Kubernetes release offered. With VCF Automation, the cluster can be created from its interface instead.
 
 **Check:**
 - The cluster shows **Ready** in vCenter (namespace → Kubernetes clusters).
@@ -381,10 +420,10 @@ From the jump host, log in to the Supervisor with `kubectl` (vSphere plugin or `
 
 ```
 [ ] VCF at 9.1.2; hosts Success; vSAN healthy
-[ ] VNA cluster: 2 nodes Success
-[ ] External connection (Distributed VLAN); external block (External) + TGW block (/16, Private)
-[ ] DTGW Success: VNA cluster set, default outbound NAT on
-[ ] VPC + private subnet Realized; test VM gets DHCP and reaches out
+[ ] Setup Network Connectivity done: DTGW, external block (External), TGW block (/16, Private)
+[ ] VNA cluster: 2 nodes healthy
+[ ] Connectivity profile: VNA cluster, N-S Services on, Default Outbound NAT on
+[ ] Test VPC + subnet; test VM gets DHCP and reaches out
 [ ] Supervisor Running; control plane IP reachable from your network
 [ ] VKS service Configured; content library synced
 [ ] Namespace created with permissions, storage, VM classes
@@ -401,5 +440,6 @@ From the jump host, log in to the Supervisor with `kubectl` (vSphere plugin or `
 - [VKS Components (9.1)](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-service-administration-and-development/9-1/managing-vsphere-kubernetes-service/running-tkg-service-clusters/tkg-service-components.html) · [Install Regional Harbor through VCF Automation](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-service-administration-and-development/9-1/using-harbor-as-vcf-service/using-harbor-as-a-vcf-service/install-harbor-through-vcf-automation.html)
 - [What's New — NSX (VCF 9.1)](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-0-0-release-notes/what-s-new/whats-new-nsx.html)
 - [NSX Virtual Network Appliance Cluster Models (VCF 9.1)](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/design/vmware-cloud-foundation-concepts/nsx-virtual-network-appliance-cluster-models.html)
+- [William Lam — Optimized workflow for DTGW with VNA (VCF 9.1)](https://williamlam.com/2026/08/vcf-9-1-quick-tip-optimized-workflow-for-configuring-distributed-transit-gateway-dtgw-with-nsx-virtual-network-appliance-vna.html)
 - [Simplify Workload Connectivity with VCF 9.1 (Broadcom blog)](https://blogs.vmware.com/cloud-foundation/2026/05/05/simplify-workload-connectivity-and-enhance-network-scale-and-performance-with-vcf-9-1/)
 - [Broadcom Ports Tool](https://ports.broadcom.com/)
