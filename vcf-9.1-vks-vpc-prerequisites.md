@@ -1,0 +1,218 @@
+# VKS on NSX VPC (VCF 9.1): Customer Prerequisites
+
+**Purpose:** what your teams need to have ready so we can add **NSX VPC networking with a Distributed Transit Gateway (DTGW) and Virtual Network Appliance (VNA)** to an existing VCF 9.1 environment and then run **vSphere Kubernetes Service (VKS)** on it.
+
+**Starting point:** VCF 9.1 is already installed (see [VCF 9.1 PoC Prerequisites](vcf-9.1-poc-prerequisites.md) for the base install) — vCenter, NSX Manager, ESXi hosts with vSAN. **VCF Automation (VCFA) is not required to build the VPC networking or the Supervisor.** It may be needed for VKS add-ons; see section 6.
+
+**Version:** written for **VCF 9.1.2** (GA 24 Nov 2026). Bill of materials: NSX 9.1.2.0, vCenter and Supervisor 9.1.2.0, VKS Supervisor Service 3.7.1, VKS add-ons 3.7.0. If you are on 9.1.0 or 9.1.1, we recommend patching to 9.1.2 first.
+
+**Not required:** NSX Edge cluster, Tier-0 gateway, BGP, Avi load balancer. The VNA provides NAT, DHCP and the load balancer that VKS needs.
+
+---
+
+## What we will build
+
+```
+Your network ── External VLAN (one routed subnet) ── Distributed Transit Gateway
+                                                       │   (runs on the ESXi hosts)
+                                              VNA cluster (2 small VMs: NAT, DHCP, load balancer)
+                                                       │
+                                                NSX VPC (private subnets)
+                                                       │
+                                     Supervisor ── VKS Kubernetes clusters
+```
+
+1. Deploy a 2-node VNA cluster.
+2. Create the External Connection (your VLAN), IP blocks and the Distributed Transit Gateway.
+3. Create a VPC.
+4. Enable the Supervisor on the VPC and deploy a test VKS cluster.
+
+---
+
+## 1. Network team
+
+### 1.1 One external VLAN and subnet (new)
+
+This is the only new VLAN. It connects the VPCs to your network.
+
+| Item | What we need | Example |
+|---|---|---|
+| VLAN ID | A new, unused VLAN | `200` |
+| Subnet | **A /24 is recommended.** Routable from your corporate network. | `192.168.200.0/24` |
+| Gateway | An IP on your router or switch (SVI) in this subnet | `192.168.200.1` |
+| Range for NSX | The rest of the subnet reserved for NSX. **No DHCP server on this VLAN and no other devices in this range.** | `192.168.200.10 – .254` |
+| Trunking | Tagged on the uplinks of **every ESXi host** in the cluster | |
+| L2 | The same VLAN (Layer 2) on every host that runs VPC workloads. Clusters spread across racks with Layer 3 between them are not supported in this model. | |
+| MTU | 1500 is fine | |
+
+**What the addresses are used for:** the Supervisor API, the API of each VKS cluster, each Kubernetes `LoadBalancer` service, and the outbound NAT address of each VPC and namespace. A /24 is comfortable for a POC. For production, size it for (clusters + load-balanced services + namespaces) and leave room to grow.
+
+### 1.2 Private address ranges (not routed on your network)
+
+These are used only inside NSX and Kubernetes. They must be unique: they must not overlap any network that the Supervisor or workloads need to reach (including your corporate ranges).
+
+| Range | Size | Example | Purpose |
+|---|---|---|---|
+| Private transit gateway block | **/16 (required)** | `172.16.0.0/16` | VKS node and workload subnets. A /24 causes the VKS deployment to fail in 9.1. |
+| VNA service range | /16, fixed | `100.64.0.0/16` | Created automatically by NSX and cannot be changed. Confirm you **do not use 100.64.0.0/16** anywhere the workloads need to reach. |
+| Kubernetes services range | /22 | `10.96.0.0/22` | Internal Supervisor services |
+| Pod and service ranges inside VKS clusters | per cluster | defaults `192.168.0.0/16` and `10.96.0.0/12` | Can be changed per cluster if they clash with your networks |
+
+### 1.3 Addresses on the existing management network
+
+On the existing VM management network (where vCenter and NSX Manager sit):
+
+| Item | Count | Notes |
+|---|---|---|
+| VNA nodes | 2 static IPs | One per VNA node |
+| Supervisor control plane | **5 consecutive static IPs** | 3 control-plane VMs, 1 floating IP, 1 spare used during upgrades |
+
+### 1.4 Host overlay (check only)
+
+VPC traffic uses the NSX overlay between hosts.
+
+- If host TEPs were configured when VCF was installed, nothing more is needed. We will confirm this on the day.
+- If they were not: we need a **TEP VLAN** with at least 2 IPs per host plus spares (DHCP or a static range), and **MTU ≥ 1700 (9000 recommended)** end to end on that VLAN.
+
+---
+
+## 2. DNS team
+
+| Record | Type | Example |
+|---|---|---|
+| VNA node 1 and 2 | A **and** PTR | `vna-01.example.com`, `vna-02.example.com` |
+| Supervisor API (optional) | A | `supervisor.example.com` → an address from the external range (we tell you the address after deployment) |
+
+The Supervisor and the VKS nodes use your existing DNS and NTP servers. They must be reachable from the management network and from the external range (outbound NAT).
+
+---
+
+## 3. Firewall / security team
+
+Only needed if a firewall sits between these networks. The full list for your versions is in Broadcom's port tool: <https://ports.broadcom.com/> (VCF 9.1, NSX, vSphere Supervisor).
+
+| From | To | Ports | Why |
+|---|---|---|---|
+| Admin and developer networks | External range | TCP 443, TCP 6443 | Supervisor API (443), VKS cluster APIs (6443) |
+| Users | External range | Application ports (for example 80, 443) | Applications published with `LoadBalancer` services |
+| Supervisor management IPs | vCenter, NSX Manager | TCP 443 | Supervisor control plane |
+| NSX Manager | VNA nodes | As listed in the port tool | VNA management |
+| External range (outbound NAT) and management network | DNS, NTP | UDP/TCP 53, UDP 123 | Name resolution and time |
+| External range (outbound NAT) | Internet: `projects.packages.broadcom.com`, and the VKS content library URL we provide | TCP 443 | Kubernetes images and add-ons (see section 5) |
+
+---
+
+## 4. Platform / vSphere team
+
+### 4.1 Capacity
+
+Free capacity in the vSphere cluster in addition to what is already running:
+
+| Component | Approximate size |
+|---|---|
+| 2 VNA nodes (Small) | 2 vCPU, 4 GB RAM each. Larger sizes for production load-balancing traffic. |
+| Supervisor (3 control-plane VMs, Small) | ~4 vCPU, 16 GB RAM each |
+| Test VKS cluster (1 control plane + 2 workers) | ~6 vCPU, 24 GB RAM, ~200 GB storage |
+
+We will confirm exact sizes against the VCF 9.1 sizing guide before the build.
+
+### 4.2 Access and accounts
+
+- vCenter administrator and NSX administrator accounts for our engineer.
+- A storage policy for the Supervisor and VKS (an existing vSAN policy is fine).
+- A jump host on the management network with a browser, SSH client, `kubectl` and the `vcf` CLI (we can install the CLIs). Remote access to it tested **the day before**.
+
+### 4.3 Licensing
+
+The VCF licence covers NSX VPC, the VNA and VKS. No separate load balancer licence is needed.
+
+---
+
+## 5. Internet access or air-gapped?
+
+VKS needs Kubernetes images and add-on packages. Tell us which applies:
+
+- **Internet access (simplest):** outbound HTTPS from the external range and the management network to Broadcom's content library and registry (section 3). A proxy can be used; give us its address and any certificate.
+- **No internet:** we need a **local container registry** (for example Harbor) and a **local content library** loaded with the VKS images. Plan an extra day for this.
+
+---
+
+## 6. Registry and VCF Automation (important if you don't have VCFA)
+
+In VCF 9.1, Broadcom requires a **Regional Harbor** registry for VKS. Its documentation says: *"If you do not install Harbor as a VCF Service in a region, you are unable to install and upgrade Supervisor Services, VKS add-ons, or download VCF CLI."* Regional Harbor is installed *"through the Service Management in the VCF Automation Provider Management UI"*.
+
+What this means for you:
+
+- **Without VCFA:** we can build the VPC networking, enable the Supervisor and create VKS clusters. **To be confirmed:** whether add-ons (for example cert-manager or ingress), other Supervisor Services and the VCF CLI download can be used without VCFA. We will confirm this with Broadcom before the build.
+- **With VCFA, or if you plan to add it:** budget capacity and DNS for VCFA, and we will install Regional Harbor as part of the build. Regional Harbor needs routable load-balancer IPs, which come from the external range in section 1.1.
+
+**Decision needed:** will VCFA be deployed now, later, or not at all?
+
+---
+
+## 7. Decisions for you
+
+| Decision | Our recommendation |
+|---|---|
+| Number of VNA nodes | **2** (active/standby). With 1 node, a failure stops NAT, DHCP and load balancing. |
+| VNA size | Small for a POC; Medium or larger for production traffic. The VNA's load-balancing work for each VPC cannot be moved to another VNA cluster later, so size it up front. |
+| Default outbound NAT | **On.** Workloads reach your network and the internet through one shared address from the external range. |
+| VCF Automation | See section 6. A Supervisor on VPC can be added to VCF Automation "All Apps" later; a Supervisor on VDS networking cannot. |
+| Version | Patch to **9.1.2** before we start. When patching from 9.1.1, Broadcom's notes say **do not use "Upgrade All"** in VCF Operations; patch the fleet lifecycle component first. |
+
+---
+
+## Values to send us
+
+```
+External VLAN ID ............ ____
+External subnet / gateway ... ____ / ____
+Range reserved for NSX ...... ____ – ____
+Private TGW block (/16) ..... ____
+Services range (/22) ........ ____
+VNA IPs (mgmt network) ...... ____ , ____
+VNA FQDNs (A + PTR) ......... ____ , ____
+Supervisor mgmt IPs (5) ..... ____ – ____
+DNS servers / NTP servers ... ____ / ____
+Host TEPs already set up? ... yes / no
+Internet / proxy / air-gap .. ____
+VCF version (9.1.x) ......... ____
+VCFA: now / later / no ...... ____
+Storage policy name ......... ____
+```
+
+## Checklist
+
+```
+Network
+[ ] External VLAN trunked to every host; gateway configured; NSX range reserved (no DHCP)
+[ ] External subnet routable from corporate network
+[ ] Private TGW /16 allocated, non-overlapping
+[ ] 100.64.0.0/16 confirmed unused
+[ ] Services /22 allocated, non-overlapping
+[ ] 2 VNA IPs + 5 consecutive Supervisor IPs on the management network
+[ ] Host overlay present (or TEP VLAN + MTU provided)
+
+DNS / firewall
+[ ] VNA A + PTR records resolve
+[ ] Firewall rules opened (if applicable)
+[ ] Outbound HTTPS to Broadcom registry/content library, or local registry ready
+
+Platform
+[ ] VCF at 9.1.2 (or patch planned before the build)
+[ ] VCFA decision made (affects Regional Harbor / add-ons)
+[ ] Spare capacity for VNAs, Supervisor and a test cluster
+[ ] vCenter + NSX admin accounts, storage policy
+[ ] Jump host + remote access tested
+```
+
+---
+
+## Sources
+
+- [VCF 9.1.2 Release Notes](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-2-0-release-notes.html) · [9.1.2 Bill of Materials](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-2-0-release-notes/vmware-cloud-foundation-9-1-2-0-bill-of-material.html)
+- [VKS Components (9.1)](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-service-administration-and-development/9-1/managing-vsphere-kubernetes-service/running-tkg-service-clusters/tkg-service-components.html) · [Install Regional Harbor through VCF Automation](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-service-administration-and-development/9-1/using-harbor-as-vcf-service/using-harbor-as-a-vcf-service/install-harbor-through-vcf-automation.html)
+- [What's New — NSX (VCF 9.1)](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-0-0-release-notes/what-s-new/whats-new-nsx.html)
+- [NSX Virtual Network Appliance Cluster Models (VCF 9.1)](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/design/vmware-cloud-foundation-concepts/nsx-virtual-network-appliance-cluster-models.html)
+- [Simplify Workload Connectivity with VCF 9.1 (Broadcom blog)](https://blogs.vmware.com/cloud-foundation/2026/05/05/simplify-workload-connectivity-and-enhance-network-scale-and-performance-with-vcf-9-1/)
+- [Broadcom Ports Tool](https://ports.broadcom.com/)
