@@ -2,7 +2,7 @@
 
 **Purpose:** Part 1 lists what your teams need to have ready. Part 2 is the manual build, done in the vCenter and NSX Manager interfaces with no scripts. Together they cover adding **NSX VPC networking with a Distributed Transit Gateway (DTGW) and Virtual Network Appliance (VNA)** to an existing VCF 9.1 environment, then enabling the Supervisor and running **vSphere Kubernetes Service (VKS)** on it.
 
-**Starting point:** VCF 9.1 is already installed (see [VCF 9.1 PoC Prerequisites](vcf-9.1-poc-prerequisites.md) for the base install) — vCenter, NSX Manager, ESXi hosts with vSAN. **VCF Automation (VCFA) is not required to build the VPC networking or the Supervisor.** It may be needed for VKS add-ons; see section 6.
+**Starting point:** VCF 9.1 is already installed (see [VCF 9.1 PoC Prerequisites](vcf-9.1-poc-prerequisites.md) for the base install) — vCenter, NSX Manager, ESXi hosts with vSAN. **VCF Automation (VCFA) is not required to build the VPC networking or the Supervisor.** Neither is a Harbor registry; see section 6.
 
 **Version:** written for **VCF 9.1.2** (GA 24 Nov 2026). Bill of materials: NSX 9.1.2.0, vCenter and Supervisor 9.1.2.0, VKS Supervisor Service 3.7.1, VKS add-ons 3.7.0. If you are on 9.1.0 or 9.1.1, we recommend patching to 9.1.2 first.
 
@@ -145,16 +145,30 @@ VKS needs Kubernetes images and add-on packages. Tell us which applies:
 
 ---
 
-## 6. Registry and VCF Automation (important if you don't have VCFA)
+## 6. Registry, add-ons and VCF Automation
 
-In VCF 9.1, Broadcom requires a **Regional Harbor** registry for VKS. Its documentation says: *"If you do not install Harbor as a VCF Service in a region, you are unable to install and upgrade Supervisor Services, VKS add-ons, or download VCF CLI."* Regional Harbor is installed *"through the Service Management in the VCF Automation Provider Management UI"*.
+**Short version:** the Supervisor and VKS do **not** need VCF Automation (VCFA) or a Harbor registry for this PoC. In our own VCF 9.1 lab we have run all of the following with **no Harbor at all**:
+- Supervisor on VPC
+- VKS clusters
+- VKS upgrades
+- The Argo CD Supervisor Service
 
-What this means for you:
+Supervisor Services are added in vCenter from their YAML service definitions.
 
-- **Without VCFA:** we can build the VPC networking, enable the Supervisor and create VKS clusters. **To be confirmed:** whether add-ons (for example cert-manager or ingress), other Supervisor Services and the VCF CLI download can be used without VCFA. We will confirm this with Broadcom before the build.
-- **With VCFA, or if you plan to add it:** budget capacity and DNS for VCFA, and we will install Regional Harbor as part of the build. Regional Harbor needs routable load-balancer IPs, which come from the external range in section 1.1.
+**What Broadcom's documentation says:**
+- The 9.1 documentation describes a **Regional Harbor**, which VCFA deploys and manages for each region. It calls Regional Harbor a prerequisite for Supervisor Services, VKS add-ons, the VCF CLI and VKS clusters.
+- It also lists Regional Harbor as a prerequisite in the [add a Supervisor Service](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-service-administration-and-development/9-1/managing-supervisor-services-with-vsphere-iaas-control-plane/supervisor-service-life-cycle-management-and-consumption/add-a-vsphere-services-to-vcenter-server.html) and [upgrade VKS](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-service-administration-and-development/9-1/managing-vsphere-kubernetes-service/installing-and-upgrading-the-tkg-service/upgrade-the-tkg-service-version.html) procedures.
+- The same documentation also describes *"environments that do not use regional Harbor deployed through VCF Automation"*. In those environments, Harbor is an optional Supervisor Service ([Deploy Harbor Supervisor Service without VCFA](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-service-administration-and-development/9-1/using-harbor-as-vcf-service/installing-and-configuring-harbor-and-contour/deploy-harbor-supervisor-service-in-vvf-without-vcfa.html)).
 
-**Decision needed:** will VCFA be deployed now, later, or not at all?
+**Our view:** our lab confirms the path without VCFA and without Harbor works. However, the documentation is not consistent on this point. **We will confirm with Broadcom that it is supported before you take it to production.**
+
+| Option | What you get | What it needs |
+|---|---|---|
+| **No VCFA, no Harbor** (PoC default) | Supervisor, VKS clusters, VKS upgrades, and Supervisor Services added from YAML (for example Argo CD) | Internet access from the Supervisor (section 5), or offline content |
+| **No VCFA, Harbor as a Supervisor Service** | All of the above, plus a private registry for your own images. VKS clusters trust it automatically. | vCenter and Supervisor 9.1+; Harbor package 2.14.2+; Software Depot endpoint configured in vCenter; Supervisor internet access; VKS 3.6.1+; a load-balancer IP from the external range |
+| **With VCFA (Regional Harbor)** | VCFA self-service (organizations, projects, namespaces) and the VCF services catalogue | Capacity and DNS for VCFA. Regional Harbor load-balancer IPs must be *"routable from every Supervisor and VKS cluster in the region"*. |
+
+**Decision needed:** VCFA now, later, or not at all? Do you need a private registry for your own images?
 
 ---
 
@@ -165,7 +179,7 @@ What this means for you:
 | Number of VNA nodes | **2** (active/standby). With 1 node, a failure stops NAT, DHCP and load balancing. |
 | VNA size | Small for a POC; Medium or larger for production traffic. The VNA's load-balancing work for each VPC cannot be moved to another VNA cluster later, so size it up front. |
 | Default outbound NAT | **On.** Workloads reach your network and the internet through one shared address from the external range. |
-| VCF Automation | See section 6. A Supervisor on VPC can be added to VCF Automation "All Apps" later; a Supervisor on VDS networking cannot. |
+| VCF Automation and registry | See section 6. Our PoC default is no VCFA and no Harbor. A Supervisor on VPC can be added to VCF Automation "All Apps" later; a Supervisor on VDS networking cannot. |
 | Version | Patch to **9.1.2** before we start. When patching from 9.1.1, Broadcom's notes say **do not use "Upgrade All"** in VCF Operations; patch the fleet lifecycle component first. |
 
 ---
@@ -208,7 +222,7 @@ DNS / firewall
 
 Platform
 [ ] VCF at 9.1.2 (or patch planned before the build)
-[ ] VCFA decision made (affects Regional Harbor / add-ons)
+[ ] VCFA and registry decision made (section 6)
 [ ] Spare capacity for VNAs, Supervisor and a test cluster
 [ ] vCenter + NSX admin accounts, storage policy
 [ ] Jump host + remote access tested
@@ -331,7 +345,7 @@ If the control plane IP never becomes reachable, check that the VNA cluster show
 
 *Reference: [Deploy a Kubernetes cluster from the vCenter UI](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2e1-deployment-k8s/) · [from the CLI](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2e2-deployment-k8s/)*
 
-From the jump host, log in to the Supervisor with the `vcf` CLI (downloaded from the Supervisor page in step 6) and create a cluster with 1 control-plane node and 2 workers, using the default class and the latest Kubernetes release offered. With VCF Automation, the cluster can be created from its interface instead.
+From the jump host, log in to the Supervisor with `kubectl` (vSphere plugin or `vcf` CLI, from the Supervisor's control plane IP page). Apply a cluster YAML that defines 1 control-plane node and 2 workers, using the default class and the latest Kubernetes release offered. With VCF Automation, the cluster can be created from its interface instead.
 
 **Check:**
 - The cluster shows **Ready** in vCenter (namespace → Kubernetes clusters).
