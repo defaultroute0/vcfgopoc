@@ -2,7 +2,7 @@
 
 > **About this guide:** PoC guidance for **VCF 9.1.2** · Last verified: **4 December 2026**
 >
-> "We" means the PoC team. For production designs, Broadcom TechDocs is the authoritative reference. Anything marked **Field tip** comes from field experience or community posts rather than the official documentation.
+> For production designs, Broadcom TechDocs is the authoritative reference. Anything marked **Field tip** comes from field experience or community posts rather than the official documentation.
 
 How to build a **local offline software depot** for VMware Cloud Foundation 9.1 using the
 **VCF Download Tool (VCFDT)**, host it on a web server, and point VCF at it.

@@ -2,7 +2,7 @@
 
 > **About this guide:** PoC guidance for **VCF 9.1.2** · Last verified: **4 December 2026**
 >
-> "We" means the PoC team. For production designs, Broadcom TechDocs is the authoritative reference. Anything marked **Field tip** comes from field experience or community posts rather than the official documentation.
+> For production designs, Broadcom TechDocs is the authoritative reference. Anything marked **Field tip** comes from field experience or community posts rather than the official documentation.
 
 **Purpose:** Part 1 lists what your teams need to have ready. Part 2 is the manual build, done in the vSphere Client (vCenter) with no scripts. Together they cover adding **NSX VPC networking with a Distributed Transit Gateway (DTGW) and Virtual Network Appliance (VNA)** to an existing VCF 9.1 environment, then enabling the Supervisor and running **vSphere Kubernetes Service (VKS)** on it.
 
