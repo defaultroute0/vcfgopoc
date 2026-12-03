@@ -70,7 +70,9 @@ Provision **new, unused VLANs** to avoid IP clashes and leave room to grow.
 > **Which VLANs you need depends on the NSX network model.** Agree it before ordering VLANs:
 > - **Centralised (NSX Edge + Tier-0 + BGP):** all rows below, including Edge TEP and the two BGP peer links. Needed for dynamic routing or EVPN.
 > - **Distributed Transit Gateway + VNA (new in 9.1):** no Edge TEP, no BGP peer links and no BGP (Section 5). Add instead **one external VLAN** for the VPCs. See [VKS on NSX VPC](vcf-9.1-vks-dtgw-vna-poc.md) section 1.
-> - **VLAN-backed VPC (new in 9.1.1, Installer option):** no overlay, so no Host or Edge TEP VLANs. New deployments only; VPC subnets are public (routable) only. (*TEP = Tunnel End Point — the interfaces NSX, VMware's network-virtualisation layer, uses to carry virtual-network traffic.*)
+> - **VLAN-backed VPC (new in 9.1.1, Installer option):** no overlay, so no Host or Edge TEP VLANs. New deployments only; VPC subnets are public (routable) only.
+>
+> For an easy-to-follow explanation of the two VPC designs (central transit gateway with Edges, or distributed transit gateway with VNA), see the [VCF Networking Encyclopedia](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/). (*TEP = Tunnel End Point — the interfaces NSX, VMware's network-virtualisation layer, uses to carry virtual-network traffic.*)
 
 | VLAN | ID | Purpose |
 |---|---|---|

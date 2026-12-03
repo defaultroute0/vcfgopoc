@@ -6,6 +6,8 @@
 
 **Version:** written for **VCF 9.1.2** (GA 24 Nov 2026). Bill of materials: NSX 9.1.2.0, vCenter and Supervisor 9.1.2.0, VKS Supervisor Service 3.7.1, VKS add-ons 3.7.0. If you are on 9.1.0 or 9.1.1, we recommend patching to 9.1.2 first.
 
+**Easy-to-follow reference:** the [VCF Networking Encyclopedia](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/) (VMware, written for VCF 9.1+) explains each component used here with diagrams and UI walkthroughs. Start with its [Supervisor on DTGW + VNA deployment guide](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2b2-deploy-DTGW_VNA/) and [Supervisor requirements](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2a-requirements/). It is linked below under each build step.
+
 **Not required:** NSX Edge cluster, Tier-0 gateway, BGP, Avi load balancer. The VNA provides NAT, DHCP and the load balancer that VKS needs.
 
 ---
@@ -230,6 +232,8 @@ Done by our engineer with your administrators, in the vCenter and NSX Manager in
 
 ### Step 2 — Deploy the VNA cluster
 
+*Reference: [VNA](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/2b-vna/)*
+
 NSX Manager → System → Fabric → **VNA Cluster** → Add (or vCenter → Configure → Networking → VNA Clusters).
 
 | Field | Value |
@@ -243,6 +247,8 @@ NSX Manager → System → Fabric → **VNA Cluster** → Add (or vCenter → Co
 
 ### Step 3 — External connection and IP blocks
 
+*Reference: [External Connection](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/3a-external_connection/) · [IP Blocks](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/3c-ip_block/)*
+
 1. NSX Manager → Networking → VPC Connectivity → **External Connections** → Add:
    - Type: **Distributed VLAN Connection**
    - VLAN ID: the external VLAN (for example `200`)
@@ -254,6 +260,8 @@ NSX Manager → System → Fabric → **VNA Cluster** → Add (or vCenter → Co
 **Check:** both blocks show **Success**.
 
 ### Step 4 — Distributed Transit Gateway
+
+*Reference: [Transit Gateway](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/3b-transit_gateway/)*
 
 NSX Manager → Networking → VPC Connectivity → **Transit Gateways** → Add:
 
@@ -271,6 +279,8 @@ NSX Manager → Networking → VPC Connectivity → **Transit Gateways** → Add
 
 ### Step 5 — VPC and a test VM
 
+*Reference: [VPC Gateway](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1a-vpc_gateway/) · [VPC Subnet](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1b-vpc_subnet/) · [NAT](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1c-vpc_nat/) · [DHCP](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1d-vpc_DHCP/)*
+
 1. NSX Manager → Networking → **VPCs** → Add VPC `acme-poc-vpc01` in the `default` project, using the connectivity profile from step 4. DHCP: enabled (served by the VNA).
 2. Add a **private** subnet, for example `172.16.10.0/24` (carved from the /16).
 3. Deploy a small test VM on that subnet in vCenter.
@@ -280,6 +290,8 @@ NSX Manager → Networking → VPC Connectivity → **Transit Gateways** → Add
 > Do not continue until steps 2–5 are all green. A half-built VPC makes Supervisor enablement fail in confusing ways.
 
 ### Step 6 — Enable the Supervisor on the VPC
+
+*Reference: [Deploy Supervisor with DTGW + VNA](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2b2-deploy-DTGW_VNA/)*
 
 vCenter → **Supervisor Management** (Workload Management) → Supervisors → **Add Supervisor**:
 
@@ -317,6 +329,8 @@ If the control plane IP never becomes reachable, check that the VNA cluster show
 
 ### Step 8 — Create a test VKS cluster
 
+*Reference: [Deploy a Kubernetes cluster from the vCenter UI](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2e1-deployment-k8s/) · [from the CLI](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2e2-deployment-k8s/)*
+
 From the jump host, log in to the Supervisor with the `vcf` CLI (downloaded from the Supervisor page in step 6) and create a cluster with 1 control-plane node and 2 workers, using the default class and the latest Kubernetes release offered. With VCF Automation, the cluster can be created from its interface instead.
 
 **Check:**
@@ -342,6 +356,8 @@ From the jump host, log in to the Supervisor with the `vcf` CLI (downloaded from
 ---
 
 ## Sources
+
+- [VCF Networking Encyclopedia](https://vmware.github.io/vcf-networking-encyclopedia/) (VMware GitHub; vCenter network services and Supervisor sections)
 
 - [VCF 9.1.2 Release Notes](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-2-0-release-notes.html) · [9.1.2 Bill of Materials](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-2-0-release-notes/vmware-cloud-foundation-9-1-2-0-bill-of-material.html)
 - [VKS Components (9.1)](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-service-administration-and-development/9-1/managing-vsphere-kubernetes-service/running-tkg-service-clusters/tkg-service-components.html) · [Install Regional Harbor through VCF Automation](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-service-administration-and-development/9-1/using-harbor-as-vcf-service/using-harbor-as-a-vcf-service/install-harbor-through-vcf-automation.html)
