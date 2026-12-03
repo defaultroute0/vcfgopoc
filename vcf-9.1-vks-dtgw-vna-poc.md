@@ -17,7 +17,7 @@
 ```
 Your network ── External VLAN (one routed subnet) ── Distributed Transit Gateway
                                                        │   (runs on the ESXi hosts)
-                                              VNA cluster (2 small VMs: NAT, DHCP, load balancer)
+                                              VNA cluster (2 VMs: NAT, DHCP, load balancer)  
                                                        │
                                                 NSX VPC (private subnets)
                                                        │
@@ -61,9 +61,10 @@ These are used only inside NSX and Kubernetes. They must be unique: they must no
 
 | Range | Size | Example | Purpose |
 |---|---|---|---|
-| Private transit gateway block | **/16 (required)** | `172.16.0.0/16` | VKS node and workload subnets. A /24 causes the VKS deployment to fail in 9.1. |
+| Private transit gateway block | **/16** | `172.31.0.0/16` | Set on the transit gateway in NSX. Used for private subnets shared across VPCs. Our 9.1 notes found that a /24 makes VKS deployment fail, so use a /16. |
+| Private (VPC) CIDR | /16 | `172.30.0.0/16` | Entered in the Supervisor wizard. The vSphere namespaces' VPCs, and so the **VKS cluster nodes**, get their subnets from this range. |
 | VNA service range | /16, fixed | `100.64.0.0/16` | Created automatically by NSX and cannot be changed. Confirm you **do not use 100.64.0.0/16** anywhere the workloads need to reach. |
-| Kubernetes services range | /22 | `10.96.0.0/22` | Internal Supervisor services |
+| Supervisor service CIDR | /16 (example) | `172.29.0.0/16` | Entered in the Supervisor wizard. Internal Kubernetes services of the Supervisor. |
 | Pod and service ranges inside VKS clusters | per cluster | defaults `192.168.0.0/16` and `10.96.0.0/12` | Can be changed per cluster if they clash with your networks |
 
 ### 1.3 Addresses on the existing management network
@@ -118,7 +119,7 @@ Free capacity in the vSphere cluster in addition to what is already running:
 
 | Component | Approximate size |
 |---|---|
-| 2 VNA nodes (Small) | 2 vCPU, 4 GB RAM each. Larger sizes for production load-balancing traffic. |
+| 2 VNA nodes (Medium) | Size by the number of VPCs (see section 7). Check per-size vCPU/RAM in the VCF 9.1 sizing guide. |
 | Supervisor (3 control-plane VMs, Small) | ~4 vCPU, 16 GB RAM each |
 | Test VKS cluster (1 control plane + 2 workers) | ~6 vCPU, 24 GB RAM, ~200 GB storage |
 
@@ -177,7 +178,7 @@ Supervisor Services are added in vCenter from their YAML service definitions.
 | Decision | Our recommendation |
 |---|---|
 | Number of VNA nodes | **2** (active/standby). With 1 node, a failure stops NAT, DHCP and load balancing. |
-| VNA size | Small for a POC; Medium or larger for production traffic. The VNA's load-balancing work for each VPC cannot be moved to another VNA cluster later, so size it up front. |
+| VNA size | Sized by **number of VPCs**. Every vSphere namespace gets its own VPC, and the Supervisor uses one too. With 2 nodes: **Medium = up to 10 VPCs**, Large = 40, X-Large = 80 ([VCF Networking Encyclopedia](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2b2-deploy-DTGW_VNA/)). **Medium for the PoC.** The VNA serving a VPC cannot be changed later, so size it up front. |
 | Default outbound NAT | **On.** Workloads reach your network and the internet through one shared address from the external range. |
 | VCF Automation and registry | See section 6. Our PoC default is no VCFA and no Harbor. A Supervisor on VPC can be added to VCF Automation "All Apps" later; a Supervisor on VDS networking cannot. |
 | Version | Patch to **9.1.2** before we start. When patching from 9.1.1, Broadcom's notes say **do not use "Upgrade All"** in VCF Operations; patch the fleet lifecycle component first. |
@@ -191,7 +192,8 @@ External VLAN ID ............ ____
 External subnet / gateway ... ____ / ____
 Range reserved for NSX ...... ____ – ____
 Private TGW block (/16) ..... ____
-Services range (/22) ........ ____
+Private (VPC) CIDR .......... ____
+Supervisor service CIDR ..... ____
 VNA IPs (mgmt network) ...... ____ , ____
 VNA FQDNs (A + PTR) ......... ____ , ____
 Supervisor mgmt IPs (5) ..... ____ – ____
@@ -209,9 +211,8 @@ Storage policy name ......... ____
 Network
 [ ] External VLAN trunked to every host; gateway configured; NSX range reserved (no DHCP)
 [ ] External subnet routable from corporate network
-[ ] Private TGW /16 allocated, non-overlapping
+[ ] Private TGW /16, Private (VPC) CIDR and service CIDR allocated, none overlapping
 [ ] 100.64.0.0/16 confirmed unused
-[ ] Services /22 allocated, non-overlapping
 [ ] 2 VNA IPs + 5 consecutive Supervisor IPs on the management network
 [ ] Host overlay present (or TEP VLAN + MTU provided)
 
@@ -253,7 +254,7 @@ NSX Manager → System → Fabric → **VNA Cluster** → Add (or vCenter → Co
 | Field | Value |
 |---|---|
 | Cluster name | `acme-poc-vna01` |
-| Form factor | Small for the PoC (see section 7) |
+| Form factor | Medium for the PoC (see section 7) |
 | Node 1 | FQDN `vna-01.example.com`, the vSphere cluster, the vSAN datastore, VM management port group, **static IP** |
 | Node 2 | **Clone** node 1 and change only the FQDN and IP (`vna-02.example.com`) |
 
@@ -289,14 +290,14 @@ NSX Manager → Networking → VPC Connectivity → **Transit Gateways** → Add
 | VNA cluster | `acme-poc-vna01` |
 | Default outbound NAT | **Enabled** |
 
-**Check:** the transit gateway shows **Success**, and a VPC connectivity profile has been created automatically.
+**Check:** the transit gateway shows **Success**, and a VPC connectivity profile has been created automatically. Open the profile and confirm **N-S services** is enabled (needed for the load balancer) and **Default Outbound NAT** is enabled. The Supervisor wizard fails with *"Auto SNAT must be enabled for VPC Connectivity Profile"* if NAT is off.
 
 ### Step 5 — VPC and a test VM
 
 *Reference: [VPC Gateway](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1a-vpc_gateway/) · [VPC Subnet](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1b-vpc_subnet/) · [NAT](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1c-vpc_nat/) · [DHCP](https://vmware.github.io/vcf-networking-encyclopedia/vcenter/1d-vpc_DHCP/)*
 
 1. NSX Manager → Networking → **VPCs** → Add VPC `acme-poc-vpc01` in the `default` project, using the connectivity profile from step 4. DHCP: enabled (served by the VNA).
-2. Add a **private** subnet, for example `172.16.10.0/24` (carved from the /16).
+2. Add a **private** subnet, for example a `/24`.
 3. Deploy a small test VM on that subnet in vCenter.
 
 **Check:** the VPC and subnet show **Realized**, and a `100.64.x.x` service subnet appears automatically (leave it alone). The test VM gets a DHCP address and can browse out through NAT. In NSX Manager, **Traceflow** shows the path if not.
@@ -307,18 +308,41 @@ NSX Manager → Networking → VPC Connectivity → **Transit Gateways** → Add
 
 *Reference: [Deploy Supervisor with DTGW + VNA](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2b2-deploy-DTGW_VNA/)*
 
-vCenter → **Supervisor Management** (Workload Management) → Supervisors → **Add Supervisor**:
+vCenter → **Supervisor Management** → **Get Started** (the *Activate a Supervisor* wizard). The pages, in order, are below. Screenshots of each page are in the encyclopedia's [Deploy Supervisor](https://vmware.github.io/vcf-networking-encyclopedia/supervisor/2c1-deploy-supervisor/) walkthrough.
 
-| Page | Value |
+**1. vCenter Server and Network:** select the vCenter and the network stack **VCF Networking with VPC (recommended)**.
+
+**2. Supervisor location:** **Cluster Deployment**; select the vSphere cluster. Choose HA (3 control-plane VMs) for the PoC.
+
+**3. Storage:** the Supervisor storage policy.
+
+**4. Management Network:** how the Supervisor control-plane VMs talk to vCenter. These addresses sit on your existing management network, not in NSX.
+
+| Field | Value |
 |---|---|
-| Networking stack | **NSX → VPC** (not VDS) |
-| Deployment | Single zone: select the vSphere cluster |
-| Storage | The Supervisor storage policy |
-| Management network | VM management port group; **starting IP of the 5 consecutive IPs**, subnet mask, gateway, DNS, NTP |
-| Workload network | NSX project `default`; VPC connectivity profile from step 4 (the DTGW); private transit gateway block from step 3 |
-| Load balancer | **NSX (provided by the VNA)** |
-| Services CIDR | the /22 from section 1.2 (for example `10.96.0.0/22`) |
-| Control plane size | Small for the PoC |
+| IP Assignment Mode | Static |
+| Network | VM management port group |
+| IP Addresses | The **5 consecutive IPs** as a range, for example `10.0.0.85-10.0.0.89` |
+| Subnet Mask, Gateway | of the management network |
+| DNS Server(s), DNS Search Domain(s), NTP Server(s) | your existing servers |
+
+**5. Workload Network:** where the Supervisor's own VPC and the namespaces' VPCs get their addresses. Most fields are **filled in automatically** from the NSX objects built in steps 3–4. You only choose or type the last four.
+
+| Field | What it is | Value |
+|---|---|---|
+| NSX Project | The NSX project holding the transit gateway | `Default` (pre-filled) |
+| VPC Connectivity Profile | Links the Supervisor to the DTGW, the VNA and outbound NAT. Created automatically in step 4. | `Default VPC Connectivity Profile` (pre-filled) |
+| External IP Blocks | **Read-only.** Shows the external block from step 3, the source of load-balancer IPs (Supervisor API, VKS APIs, `LoadBalancer` services) and NAT addresses. | Check it shows your external range |
+| Private (Transit Gateway) IP Blocks | **Read-only.** Shows the private /16 from step 3. | Check it shows your /16 |
+| Private (VPC) CIDRs | **You type this.** Range for the namespaces' private subnets, including VKS cluster nodes. Up to 5 CIDRs. | The Private (VPC) CIDR from section 1.2, e.g. `172.30.0.0/16` |
+| Service CIDR | **You type this.** Internal Kubernetes services of the Supervisor. | From section 1.2, e.g. `172.29.0.0/16` |
+| DNS Server(s), NTP Server(s) | For workloads. These are the only fields not pre-filled. | Your existing servers |
+
+There is **no load balancer choice** on this page. With the DTGW model the load balancer is always the NSX load balancer on the VNA, via the connectivity profile.
+
+**6. Advanced Settings:** Supervisor control plane size **Small** for the PoC.
+
+**7. Ready to complete:** review, then **Finish**.
 
 Finish. Deployment takes about 30–60 minutes.
 
@@ -350,7 +374,7 @@ From the jump host, log in to the Supervisor with `kubectl` (vSphere plugin or `
 **Check:**
 - The cluster shows **Ready** in vCenter (namespace → Kubernetes clusters).
 - Its API address is an IP from the external range.
-- Its nodes have addresses from the private transit gateway block.
+- Its nodes have addresses from the Private (VPC) CIDR.
 - A sample application published with a `LoadBalancer` service gets an external IP and is reachable from your network.
 
 ### Build checklist
