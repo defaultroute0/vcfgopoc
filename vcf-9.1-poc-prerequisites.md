@@ -255,7 +255,7 @@ Apply this allowlist to the **VCF Management Services / Fleet** egress as well a
 
 **Online (has internet):** download the **VCF Installer 9.1.2** appliance (~2 GB) from the Broadcom Support Portal. Everything else is then pulled automatically from the online depot (`dl.broadcom.com`).
 
-**Offline (air-gapped / no internet):** build an **offline depot** — a copy of the software repository on a local server. Use a dedicated VM (OS disk plus a ~500 GB second disk; expect ~150 GB of content). For VCF 9.1 the **VCF Download Tool is the only supported way** to populate it — do not use third-party tools. You then point VCF at it under *VCF Operations → Fleet Management → Lifecycle → Binary Management*.
+**Offline (air-gapped / no internet):** build an **offline depot** — a copy of the software repository on a local server. Use a dedicated VM (OS disk plus a ~500 GB second disk; expect ~150 GB of content). For VCF 9.1 the **VCF Download Tool is the only supported way** to populate it — do not use third-party tools. After deployment, the depot is managed by the Fleet Depot Service from *VCF Operations* (see the [Offline Depot How-To](vcf-9.1-offline-depot-howto.md)).
 
 > **Validate first (9.1):** you can deploy just the **VCF Installer appliance**, connect it to your depot (online or offline) and run the **full pre-check / validation** set — DNS forward+reverse, NTP, NIC speed, disk eligibility, ports — **before** committing to a full build. It also exports the config to JSON for reuse at real deploy time.
 
