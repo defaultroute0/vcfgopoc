@@ -1,6 +1,6 @@
-# VKS on NSX VPC (VCF 9.1): Customer Prerequisites
+# VCF 9.1 PoC — VKS on NSX VPC (Distributed Transit Gateway + VNA)
 
-**Purpose:** what your teams need to have ready so we can add **NSX VPC networking with a Distributed Transit Gateway (DTGW) and Virtual Network Appliance (VNA)** to an existing VCF 9.1 environment and then run **vSphere Kubernetes Service (VKS)** on it.
+**Purpose:** Part 1 lists what your teams need to have ready. Part 2 is the manual build, done in the vCenter and NSX Manager interfaces with no scripts. Together they cover adding **NSX VPC networking with a Distributed Transit Gateway (DTGW) and Virtual Network Appliance (VNA)** to an existing VCF 9.1 environment, then enabling the Supervisor and running **vSphere Kubernetes Service (VKS)** on it.
 
 **Starting point:** VCF 9.1 is already installed (see [VCF 9.1 PoC Prerequisites](vcf-9.1-poc-prerequisites.md) for the base install) — vCenter, NSX Manager, ESXi hosts with vSAN. **VCF Automation (VCFA) is not required to build the VPC networking or the Supervisor.** It may be needed for VKS add-ons; see section 6.
 
@@ -26,6 +26,12 @@ Your network ── External VLAN (one routed subnet) ── Distributed Transit
 2. Create the External Connection (your VLAN), IP blocks and the Distributed Transit Gateway.
 3. Create a VPC.
 4. Enable the Supervisor on the VPC and deploy a test VKS cluster.
+
+The detailed steps are in [Part 2](#part-2--poc-build-manual).
+
+---
+
+# Part 1 — Prerequisites
 
 ---
 
@@ -204,6 +210,133 @@ Platform
 [ ] Spare capacity for VNAs, Supervisor and a test cluster
 [ ] vCenter + NSX admin accounts, storage policy
 [ ] Jump host + remote access tested
+```
+
+---
+
+---
+
+# Part 2 — PoC build (manual)
+
+Done by our engineer with your administrators, in the vCenter and NSX Manager interfaces. Example names use the `acme-poc` prefix and the example values from Part 1; substitute the values you sent.
+
+**Allow:** about half a day for steps 1–5 and a further half day for steps 6–8, plus content download time.
+
+### Step 1 — Confirm the starting point
+
+- VCF is at **9.1.2** (VCF Operations → Fleet Management → Lifecycle).
+- NSX Manager → System → Fabric → Hosts: every host in the cluster shows **Success**, with host TEPs configured (if VPC overlay is used).
+- vSAN health is green and the storage policy for the Supervisor exists.
+
+### Step 2 — Deploy the VNA cluster
+
+NSX Manager → System → Fabric → **VNA Cluster** → Add (or vCenter → Configure → Networking → VNA Clusters).
+
+| Field | Value |
+|---|---|
+| Cluster name | `acme-poc-vna01` |
+| Form factor | Small for the PoC (see section 7) |
+| Node 1 | FQDN `vna-01.example.com`, the vSphere cluster, the vSAN datastore, VM management port group, **static IP** |
+| Node 2 | **Clone** node 1 and change only the FQDN and IP (`vna-02.example.com`) |
+
+**Check:** both nodes show **Success**, and both VMs are powered on in vCenter. With 2 nodes, high availability is active/standby.
+
+### Step 3 — External connection and IP blocks
+
+1. NSX Manager → Networking → VPC Connectivity → **External Connections** → Add:
+   - Type: **Distributed VLAN Connection**
+   - VLAN ID: the external VLAN (for example `200`)
+   - Gateway: your router's IP on that VLAN (for example `192.168.200.1/24`)
+2. NSX Manager → Networking → IP Address Pools → **IP Address Blocks** → Add:
+   - `acme-poc-ipblock-external`: the range reserved for NSX (section 1.1), **Visibility = External**. Exclude the router's address and any other devices on the VLAN.
+   - `acme-poc-ipblock-tgw`: the private transit gateway block, **must be /16**, **Visibility = Private**.
+
+**Check:** both blocks show **Success**.
+
+### Step 4 — Distributed Transit Gateway
+
+NSX Manager → Networking → VPC Connectivity → **Transit Gateways** → Add:
+
+| Field | Value |
+|---|---|
+| Name | `acme-poc-dtgw` |
+| Connection type | **Distributed VLAN Connection** |
+| External connection | from step 3 |
+| External IP block | `acme-poc-ipblock-external` |
+| Private transit gateway IP block | `acme-poc-ipblock-tgw` (required for VKS) |
+| VNA cluster | `acme-poc-vna01` |
+| Default outbound NAT | **Enabled** |
+
+**Check:** the transit gateway shows **Success**, and a VPC connectivity profile has been created automatically.
+
+### Step 5 — VPC and a test VM
+
+1. NSX Manager → Networking → **VPCs** → Add VPC `acme-poc-vpc01` in the `default` project, using the connectivity profile from step 4. DHCP: enabled (served by the VNA).
+2. Add a **private** subnet, for example `172.16.10.0/24` (carved from the /16).
+3. Deploy a small test VM on that subnet in vCenter.
+
+**Check:** the VPC and subnet show **Realized**, and a `100.64.x.x` service subnet appears automatically (leave it alone). The test VM gets a DHCP address and can browse out through NAT. In NSX Manager, **Traceflow** shows the path if not.
+
+> Do not continue until steps 2–5 are all green. A half-built VPC makes Supervisor enablement fail in confusing ways.
+
+### Step 6 — Enable the Supervisor on the VPC
+
+vCenter → **Supervisor Management** (Workload Management) → Supervisors → **Add Supervisor**:
+
+| Page | Value |
+|---|---|
+| Networking stack | **NSX → VPC** (not VDS) |
+| Deployment | Single zone: select the vSphere cluster |
+| Storage | The Supervisor storage policy |
+| Management network | VM management port group; **starting IP of the 5 consecutive IPs**, subnet mask, gateway, DNS, NTP |
+| Workload network | NSX project `default`; VPC connectivity profile from step 4 (the DTGW); private transit gateway block from step 3 |
+| Load balancer | **NSX (provided by the VNA)** |
+| Services CIDR | the /22 from section 1.2 (for example `10.96.0.0/22`) |
+| Control plane size | Small for the PoC |
+
+Finish. Deployment takes about 30–60 minutes.
+
+**Check:**
+- The Supervisor's **Config Status** is **Running**.
+- 3 Supervisor control-plane VMs are powered on.
+- The Supervisor shows a **control plane IP** from the external range. Browse to `https://<that IP>`; the Supervisor download page should load.
+
+If the control plane IP never becomes reachable, check that the VNA cluster shows **Success** and that the router has the external subnet on the VLAN.
+
+### Step 7 — VKS content and namespace
+
+1. **Kubernetes releases:** confirm the Supervisor has a content library of VKS images (subscribed to Broadcom online, or the local library for air-gapped sites, see section 5). The library should show synced items.
+2. **VKS service:** Supervisor → Services: **vSphere Kubernetes Service** is listed and **Configured**.
+3. **Namespace:** Supervisor Management → Namespaces → **New Namespace** `acme-poc-ns01` on this Supervisor, then add:
+   - **Permissions:** the PoC users or group, with Edit
+   - **Storage:** the storage policy
+   - **VM classes:** for example `best-effort-small` and `best-effort-medium`
+   - **Content library:** the VKS release library
+
+**Check:** the namespace shows **Running**, and its network has been created in the VPC (visible in NSX Manager → Networking → VPCs).
+
+### Step 8 — Create a test VKS cluster
+
+From the jump host, log in to the Supervisor with the `vcf` CLI (downloaded from the Supervisor page in step 6) and create a cluster with 1 control-plane node and 2 workers, using the default class and the latest Kubernetes release offered. With VCF Automation, the cluster can be created from its interface instead.
+
+**Check:**
+- The cluster shows **Ready** in vCenter (namespace → Kubernetes clusters).
+- Its API address is an IP from the external range.
+- Its nodes have addresses from the private transit gateway block.
+- A sample application published with a `LoadBalancer` service gets an external IP and is reachable from your network.
+
+### Build checklist
+
+```
+[ ] VCF at 9.1.2; hosts Success; vSAN healthy
+[ ] VNA cluster: 2 nodes Success
+[ ] External connection (Distributed VLAN); external block (External) + TGW block (/16, Private)
+[ ] DTGW Success: VNA cluster set, default outbound NAT on
+[ ] VPC + private subnet Realized; test VM gets DHCP and reaches out
+[ ] Supervisor Running; control plane IP reachable from your network
+[ ] VKS service Configured; content library synced
+[ ] Namespace created with permissions, storage, VM classes
+[ ] Test VKS cluster Ready; LoadBalancer service reachable
 ```
 
 ---

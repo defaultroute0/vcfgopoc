@@ -2,6 +2,10 @@
 
 Everything that must be in place **before** deploying a VMware Cloud Foundation (**VCF**) 9.1 Proof of Concept (PoC).
 
+> **Version:** written for **VCF 9.1.2** (GA 24 November 2026). Deploy a new PoC directly at 9.1.2 with **VCF Installer 9.1.2** (build 25936686); Broadcom supports greenfield deployment at 9.1.1 and 9.1.2. Broadcom's advice for every 9.1.x release: *"Use the latest available binaries for components when you deploy, upgrade, or patch."*
+
+> **Kubernetes (VKS) on NSX VPC** with a Distributed Transit Gateway and Virtual Network Appliance is covered separately in **[VCF 9.1 PoC — VKS on NSX VPC](vcf-9.1-vks-dtgw-vna-poc.md)**.
+
 > Tables marked **`TBA`** are worksheets for **you to complete** with your environment's values before the PoC begins.
 
 > **What's new in 9.1:** several management appliances that used to be separate are now consolidated into one new containerised **VCF Management Services** cluster, and a **centralised VCF License Server** is added. The Management Services cluster (Section 1) needs IP addresses, DNS names and capacity reserved up front — plan it from the start.
@@ -31,7 +35,7 @@ Everything that must be in place **before** deploying a VMware Cloud Foundation 
 
 A cluster of small virtual appliances on the management domain that runs VCF's lifecycle and platform services (Fleet Lifecycle, SDDC Lifecycle, the Identity Broker that provides single sign-on, and so on). It is **mandatory** in 9.1 and is built during deployment, so reserve its addresses, names and capacity now.
 
-**Capacity to plan for:** for a PoC the cluster deploys at its **`Simple`** model — about **4 nodes** (1 control-plane + 3 workers) at roughly **12 vCPU / 24 GB RAM** each (planning guideline — confirm current figures in Broadcom's *Management Services Models* documentation), scaling up automatically as services are added. Size your management hosts to accommodate this alongside the other management appliances.
+**Capacity to plan for:** take the figures from Broadcom's **VCF 9.1.2 Planning and Preparation Workbook**. 9.1.1 reduced the Management Services footprint (*"now require less compute and memory resources for all deployment sizes"*), and the Installer now **defaults to the Small deployment size** (previously Medium). Figures from 9.1.0-era guides overstate what you need. The cluster scales up automatically as services are added; size your management hosts for it alongside the other management appliances.
 
 **Addresses and names to reserve:**
 
@@ -61,7 +65,12 @@ A **proxy** is supported. Configure the same proxy in two places: the **VCF Inst
 
 ## 3. VLANs
 
-Provision **new, unused VLANs** to avoid IP clashes and leave room to grow. (*TEP = Tunnel End Point — the interfaces NSX, VMware's network-virtualisation layer, uses to carry virtual-network traffic.*)
+Provision **new, unused VLANs** to avoid IP clashes and leave room to grow.
+
+> **Which VLANs you need depends on the NSX network model.** Agree it before ordering VLANs:
+> - **Centralised (NSX Edge + Tier-0 + BGP):** all rows below, including Edge TEP and the two BGP peer links. Needed for dynamic routing or EVPN.
+> - **Distributed Transit Gateway + VNA (new in 9.1):** no Edge TEP, no BGP peer links and no BGP (Section 5). Add instead **one external VLAN** for the VPCs. See [VKS on NSX VPC](vcf-9.1-vks-dtgw-vna-poc.md) section 1.
+> - **VLAN-backed VPC (new in 9.1.1, Installer option):** no overlay, so no Host or Edge TEP VLANs. New deployments only; VPC subnets are public (routable) only. (*TEP = Tunnel End Point — the interfaces NSX, VMware's network-virtualisation layer, uses to carry virtual-network traffic.*)
 
 | VLAN | ID | Purpose |
 |---|---|---|
@@ -71,11 +80,12 @@ Provision **new, unused VLANs** to avoid IP clashes and leave room to grow. (*TE
 | vSAN | TBA | Only if vSAN is your storage (needs jumbo frames) |
 | FC / VMFS | TBA | Only if standing up on Fibre Channel storage |
 | NSX Host TEP | TBA | Host overlay networking (needs jumbo frames) |
-| NSX Edge TEP | TBA | Edge overlay networking (needs jumbo frames) |
-| Edge BGP Peer Link 1 | TBA | Point-to-point link, Edge uplink 1 to your router (BGP runs here) |
-| Edge BGP Peer Link 2 | TBA | Point-to-point link, Edge uplink 2 to your router (BGP runs here) |
-| VPC External Block | N/A | External IP range for NSX VPC networking |
-| VPC Transit Gateway Block | N/A | Private transit-gateway subnets |
+| NSX Edge TEP | TBA | *Centralised model only.* Edge overlay networking (needs jumbo frames) |
+| Edge BGP Peer Link 1 | TBA | *Centralised model only.* Point-to-point link, Edge uplink 1 to your router (BGP runs here) |
+| Edge BGP Peer Link 2 | TBA | *Centralised model only.* Point-to-point link, Edge uplink 2 to your router (BGP runs here) |
+| VPC External VLAN | TBA | *Distributed Transit Gateway + VNA model only.* One VLAN and routed subnet connecting the VPCs to your network |
+| VPC External Block | N/A (IP range) | External IP range for NSX VPC networking; routable |
+| VPC Transit Gateway Block | N/A (IP range) | Private transit-gateway subnets. **Must be a /16** if you will run VKS on VPC |
 
 > **NSX Host TEP IP pool:** size it at **2 IPs per host** — double the vMotion/vSAN ranges. A **static IP pool is recommended** (the deployment wizard defaults to DHCP). Under-sizing the TEP pool is one of the most common bring-up failures.
 >
@@ -90,6 +100,8 @@ The hard minimum for the **NSX overlay (TEP) network is MTU 1600** (1700 recomme
 ---
 
 ## 5. Dynamic Routing (BGP)
+
+*Centralised (Edge + Tier-0) model only. Skip this section if you use the Distributed Transit Gateway + VNA model.*
 
 NSX Edge nodes route traffic between the VCF virtual networks and the rest of your physical network. This needs a dynamic routing protocol — **BGP** (Border Gateway Protocol) is preferred. **If BGP is not available, tell the deployment team as early as possible.**
 
@@ -120,7 +132,8 @@ Each item below needs **two DNS records**: a **forward (A) record** (name → IP
 | vCenter | `vcenter-mgmt.example.com` | VM Management | `10.0.0.12` |
 | NSX Manager VIP (Virtual IP) | `nsx-mgmt.example.com` | VM Management | `10.0.0.20` |
 | NSX Manager 1 / 2 / 3 | `nsx-mgmt-01 / -02 / -03.example.com` | VM Management | `10.0.0.21 / .22 / .23` |
-| NSX Edge Node 1 / 2 | `nsx-edge-01 / -02.example.com` | VM Management | `10.0.0.31 / .32` |
+| NSX Edge Node 1 / 2 *(centralised model)* | `nsx-edge-01 / -02.example.com` | VM Management | `10.0.0.31 / .32` |
+| VNA Node 1 / 2 *(DTGW + VNA model)* | `vna-01 / -02.example.com` | VM Management | `10.0.0.33 / .34` |
 | VCF Operations — Primary / Replica / Data Node | `vcf-ops-01 / -02 / -03.example.com` | VM Management | `10.0.0.41 / .42 / .43` |
 | VCF Operations — Collector | `vcf-ops-collector.example.com` | VM Management | `10.0.0.44` |
 | VCF Automation | `vcf-automation.example.com` | VM Management | `10.0.0.45` |
@@ -155,7 +168,7 @@ Provide **two DNS servers** and **two NTP (time) servers**, reachable from both 
 
 The physical ESX hosts that run the management domain — size and prepare them before commissioning. *(VMware renamed **ESXi** to **ESX** from 9.1 onward; both names refer to the same hypervisor.)*
 
-**Software:** all hosts must run **ESX 9.1.0.0 (build 25370933)** — the 9.1 Bill of Materials build. **Stateless / Auto Deploy ESX is not supported** — hosts must be stateful installs.
+**Software:** install hosts with the ESX build from the Bill of Materials of the VCF release you deploy. For **9.1.2** that is **ESX 9.1.2.0 (build 25946735)**. For reference: 9.1.1 = 25714478, 9.1.0 = 25370933. **Stateless / Auto Deploy ESX is not supported** — hosts must be stateful installs.
 
 **Per-host minimum hardware (PoC):**
 
@@ -163,7 +176,7 @@ The physical ESX hosts that run the management domain — size and prepare them 
 |---|---|
 | CPU | **≥ 12 physical cores / 24 threads** |
 | Memory | **≥ 128 GB RAM** |
-| NICs | **≥ 1 × 10 GbE** (a single pNIC is supported); **25 GbE recommended**. The Installer pre-check **fails** sub-10 GbE (bypassable for a PoC). |
+| NICs | **≥ 1 × 10 GbE** (a single pNIC is supported); **25 GbE recommended**. Since **9.1.1**, hosts with **1 GbE** NICs are also supported without the special layout 9.1.0 required. 10/25 GbE is still recommended for vSAN and vMotion. |
 | Disks (vSAN ESA) | **1 × boot (≥ 128 GB) + NVMe** for vSAN — NVMe is required; 3+ devices is a typical ReadyNode layout but **not a hard minimum** (see Storage) |
 
 **Host count** depends on storage and topology: **vSAN = 3 minimum / 4 recommended**; FC (VMFS) and NFS v3 = 2 minimum. Confirm against Broadcom's *Planning and Preparation Workbook* for your chosen model.
@@ -238,7 +251,7 @@ Apply this allowlist to the **VCF Management Services / Fleet** egress as well a
 
 ## 12. Software and Depot
 
-**Online (has internet):** download the **VCF Installer** appliance (~2 GB) from the Broadcom Support Portal. Everything else is then pulled automatically from the online depot (`dl.broadcom.com`).
+**Online (has internet):** download the **VCF Installer 9.1.2** appliance (~2 GB) from the Broadcom Support Portal. Everything else is then pulled automatically from the online depot (`dl.broadcom.com`).
 
 **Offline (air-gapped / no internet):** build an **offline depot** — a copy of the software repository on a local server. Use a dedicated VM (OS disk plus a ~500 GB second disk; expect ~150 GB of content). For VCF 9.1 the **VCF Download Tool is the only supported way** to populate it — do not use third-party tools. You then point VCF at it under *VCF Operations → Fleet Management → Lifecycle → Binary Management*.
 
@@ -255,6 +268,7 @@ VCF manages most service certificates itself, but a few things must be right up 
 - Every appliance FQDN given to the Installer must be **lowercase** and resolvable **forward + reverse** — certificates are issued against these names, and **capital letters in FQDNs are rejected**.
 - If you use an **HTTPS offline depot**, its certificate **must include a Subject Alternative Name (SAN) for the depot FQDN and/or IP** (include both to be safe) — missing SANs cause repeated trust prompts and "software depot" sync failures.
 - If a proxy inspects SSL, load its **root CA** into the VCF Installer trust store (see Section 2).
+- **9.1.2 trust-store change:** the **eMudhra** and **Sectigo "AAA Certificate Services"** root CAs have been removed from the SDDC Manager trust stores. A depot, proxy or other endpoint whose certificate chains to one of them will fail. Broadcom says not to add those roots back. Re-issue the endpoint certificate, or add only its specific issuing CA.
 
 ---
 
@@ -293,4 +307,17 @@ VCF 9.1 enforces strong passwords. Each must have:
 
 ---
 
-*VCF 9.1 details validated against Broadcom TechDocs (Deploy VCF Management Services; Management Services Models; Default Password Requirements; MTU Guidance; 9.1 Bill of Materials), KB 327186 (public URL list) and community deployment guides. Verify against your exact 9.1.x build before deployment.*
+## Already on 9.1.0 or 9.1.1?
+
+Patch to 9.1.2 before the PoC. Broadcom's 9.1.2 release notes say:
+
+- **Do not use the "Upgrade All" button** in VCF Operations until its dependencies are met.
+- Patch the **VCF Management Services fleet lifecycle component to 9.1.2 first**, before any other component.
+- Do not patch VCF Operations in parallel with other components.
+- From 9.1.0: also patch the Management Services runtime before the identity broker and Salt RaaS, and VCF Automation before the migration service engine.
+
+---
+
+*Checked against the VCF 9.1.2 and 9.1.1 release notes and Bills of Materials, plus Broadcom TechDocs (Deploy VCF Management Services; Default Password Requirements; MTU Guidance), KB 327186 (public URL list) and community deployment guides. Verify against your exact 9.1.x build before deployment.*
+
+**Sources:** [VCF 9.1.2 Release Notes](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-2-0-release-notes.html) · [9.1.2 BOM](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-2-0-release-notes/vmware-cloud-foundation-9-1-2-0-bill-of-material.html) · [VCF Installer 9.1.2 Release Notes](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-2-0-release-notes/sddc-manager-9-1-2-0-release-notes.html) · [VCF 9.1.1 Release Notes](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-1-0-release-notes.html)

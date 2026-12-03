@@ -3,6 +3,8 @@
 How to build a **local offline software depot** for VMware Cloud Foundation 9.1 using the
 **VCF Download Tool (VCFDT)**, host it on a web server, and point VCF at it.
 
+Written for **VCF 9.1.2**. Use the **VCF Download Tool build that matches your target release** (9.1.2 = build 25936684; 9.1.1 = 25713929).
+
 This guide includes every command required. Replace the `<PLACEHOLDERS>` and `example.com` names
 with values from your environment.
 
@@ -183,12 +185,10 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 ```
-Enable, start, and sanity‑check:
+Enable and start:
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now depot-server.service
-sudo systemctl status depot-server.service        # should be "active (running)"
-curl -I http://depot.example.com:8888/
 ```
 
 ---
@@ -232,6 +232,10 @@ curl -sk -X PUT $FLEET/depot-service/api/depot/v1/connectivity \
 
 > **HTTPS + basic-auth offline depot — verify before relying on it.** Every authoritative 9.1 example covers only the **HTTP, no-auth** (`"url":"http://…"`) case shown above. There is currently **no published 9.1 example** of how a username/password is supplied on the new `url`-style payload, so this guide deliberately does **not** invent one. If you need an authenticated HTTPS depot, confirm the exact payload against your build's Fleet Depot Service API reference (Swagger) first.
 
+> **9.1.1 display issue:** after an SDDC Manager upgrade, the depot settings may show *Hostname, Port and Username* instead of the depot URL. Broadcom's workaround: disconnect and reconnect using the URL format, or Edit and Save.
+
+> **9.1.2 HTTPS depots:** the eMudhra and Sectigo "AAA Certificate Services" roots were removed from the SDDC Manager trust stores. If your HTTPS depot certificate chains to either, re-issue it (or add only its specific issuing CA) before patching to 9.1.2.
+
 Then in **VCF Operations → Fleet Management → Lifecycle → Binary Management**, your downloaded
 bundles appear and can be used for install/upgrade/patch.
 
@@ -273,6 +277,7 @@ sudo systemctl enable --now depot-server.service     # http://depot.example.com:
 
 ## 9. Sources
 
+- **Broadcom** — [VCF 9.1.2 Release Notes](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-2-0-release-notes.html)
 - **Broadcom** — [Download bundles to an offline depot (VCF 9.1)](https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/lifecycle-management/binary-management-for-vmware-cloud-foundation/download-bundles-to-an-offline-depot.html)
 - **William Lam** — [VCF 9.1: New HTTP Offline Depot Support](https://williamlam.com/2026/05/vcf-9-1-new-http-offline-depot-support-for-vcf-installer-fleet-depot-service.html)
 - **William Lam** — [VCF 9.1: VCF Download Tool (VCFDT) Cheatsheet](https://williamlam.com/2026/05/vcf-9-1-vcf-download-tool-vcfdt-cheatsheet.html)
